@@ -2,9 +2,9 @@ from html import escape
 from pathlib import Path
 
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from ucimlrepo import fetch_ucirepo
 
 st.set_page_config(page_title="Bank Marketing Conversion Dashboard", layout="wide")
 
@@ -82,17 +82,45 @@ st.markdown(CSS, unsafe_allow_html=True)
 
 
 # ---------------- Data ----------------
+def build_features(data: pd.DataFrame) -> pd.DataFrame:
+    df_out = data.copy()
+    for col in ["job", "education", "contact", "poutcome"]:
+        if col in df_out.columns:
+            df_out[col] = df_out[col].fillna("unknown")
+
+    df_out["age_group"] = pd.cut(
+        df_out["age"],
+        bins=[17, 25, 35, 45, 55, 65, 120],
+        labels=["18-25", "26-35", "36-45", "46-55", "56-65", "65+"],
+    )
+    df_out["campaign_bucket"] = pd.cut(
+        df_out["campaign"],
+        bins=[0, 1, 2, 3, 5, 100],
+        labels=["1 call", "2 calls", "3 calls", "4-5 calls", "6+ calls"],
+    )
+    df_out["duration_bucket"] = pd.cut(
+        df_out["duration"],
+        bins=[-1, 60, 180, 300, 600, 10000],
+        labels=["<1 min", "1-3 min", "3-5 min", "5-10 min", "10+ min"],
+    )
+    df_out["converted"] = (df_out["y"].astype(str).str.lower() == "yes").astype(int)
+    return df_out
+
+
 @st.cache_data
 def load_data() -> pd.DataFrame:
     path = Path(__file__).resolve().parent / "bank_marketing_cleaned.csv"
-    df = pd.read_csv(path)
-    df["converted"] = (df["y"].astype(str).str.lower() == "yes").astype(int)
-    return df
+    if path.exists():
+        data = pd.read_csv(path)
+        if "converted" not in data.columns:
+            data["converted"] = (data["y"].astype(str).str.lower() == "yes").astype(int)
+        return data
+
+    dataset = fetch_ucirepo(id=222)
+    raw_df = pd.concat([dataset.data.features, dataset.data.targets], axis=1)
+    return build_features(raw_df)
 
 
-if not (Path(__file__).resolve().parent / "bank_marketing_cleaned.csv").exists():
-    st.error("bank_marketing_cleaned.csv nahi mili. Isko app.py wale folder mein rakho.")
-    st.stop()
 df = load_data()
 
 
@@ -156,13 +184,13 @@ filtered = df[df["job"].isin(sel_jobs) & df["contact"].isin(sel_contacts) & df["
 st.markdown(
     '<div class="top"><div class="eyebrow">UCI Bank Marketing Dataset</div>'
     "<h1>Bank Marketing Campaign Conversion Analysis</h1>"
-    f"<p>{len(df):,} customers ka data. Yahan dekho ki kaun se segment, channel aur calling effort "
-    "par customer term deposit ke liye 'yes' bolta hai.</p></div>",
+    f"<p>Analysis of {len(df):,} customer records to evaluate term-deposit subscription conversion "
+    "across occupations, previous campaign outcomes, contact channels, and call effort.</p></div>",
     unsafe_allow_html=True,
 )
 
 if filtered.empty:
-    st.warning("Selected filters ke liye koi data nahi mila. Filters reset ya widen karke dekho.")
+    st.warning("No records match the selected filters. Adjust filter selections to view results.")
     st.stop()
 
 # ---------------- KPI cards ----------------
@@ -173,10 +201,10 @@ cls = "up" if lift > 0.005 else "down" if lift < -0.005 else "flat"
 avg_dur = filtered["duration"].mean()
 
 kpis = [
-    ("Customers", f"{total:,}", f"{total / len(df):.0%} of full data", "", AMBER),
-    ("Conversions", f"{conv:,}", "customers ne haan bola", "", TEAL),
-    ("Conversion rate", f"{rate:.2f}%", f"{lift:+.2f}% vs baseline", cls, CORAL),
-    ("Avg Call Duration (s)", f"{avg_dur:.1f}", f"lagbhag {avg_dur / 60:.1f} minute", "", "#7C8DF0"),
+    ("Customers", f"{total:,}", f"{total / len(df):.0%} of dataset", "", AMBER),
+    ("Conversions", f"{conv:,}", "subscribed ('yes')", "", TEAL),
+    ("Conversion Rate", f"{rate:.2f}%", f"{lift:+.2f}% vs baseline", cls, CORAL),
+    ("Avg Call Duration (s)", f"{avg_dur:.1f}", f"approx. {avg_dur / 60:.1f} minutes", "", "#7C8DF0"),
 ]
 cards = ""
 for label, value, sub, c, color in kpis:
@@ -185,7 +213,7 @@ for label, value, sub, c, color in kpis:
 st.markdown(f'<div class="kpi-grid">{cards}</div>', unsafe_allow_html=True)
 
 # ---------------- 01 Segments ----------------
-section("01", "Kaun convert hota hai", "Job aur pichhli campaign ka result, dono ka asar")
+section("01", "Segment Conversion Performance", "Conversion rates across occupation groups and prior campaign outcomes")
 left, right = st.columns(2, gap="large")
 
 with left:
@@ -195,13 +223,13 @@ with left:
         marker=dict(color=bar_colors(job_df["conv_rate"]), line=dict(color=BG, width=1)),
         text=[f"{v:.1f}%" for v in job_df["conv_rate"]], textposition="outside", cliponaxis=False,
         customdata=job_df[["customers", "conversions"]],
-        hovertemplate="%{y}<br>Rate: %{x:.2f}%<br>Customers: %{customdata[0]:,}<br>Yes: %{customdata[1]:,}<extra></extra>",
+        hovertemplate="%{y}<br>Rate: %{x:.2f}%<br>Customers: %{customdata[0]:,}<br>Conversions: %{customdata[1]:,}<extra></extra>",
     ))
-    fig.update_xaxes(title="Conversion rate (%)", rangemode="tozero")
+    fig.update_xaxes(title="Conversion Rate (%)", rangemode="tozero")
     fig.update_yaxes(title=None)
-    show(style(fig, "Job ke hisaab se conversion rate (%)", height=430))
+    show(style(fig, "Conversion Rate (%) by Job", height=430))
     top_job = job_df.iloc[-1]
-    note(f"Amber bar sabse zyada convert karne wala segment hai: <b>{escape(str(top_job['job']))}</b> ({top_job['conv_rate']:.1f}%).")
+    note(f"Highest-converting occupation in selection: <b>{escape(str(top_job['job']))}</b> ({top_job['conv_rate']:.1f}%).")
 
 with right:
     pout_df = rate_by(filtered, "poutcome").sort_values("conv_rate", ascending=False)
@@ -210,15 +238,15 @@ with right:
         x=pout_df["poutcome"], y=pout_df["conv_rate"], marker=dict(color=colors, line=dict(color=BG, width=1)),
         text=[f"{v:.1f}%" for v in pout_df["conv_rate"]], textposition="outside", cliponaxis=False,
         customdata=pout_df[["customers", "conversions"]],
-        hovertemplate="%{x}<br>Rate: %{y:.2f}%<br>Customers: %{customdata[0]:,}<br>Yes: %{customdata[1]:,}<extra></extra>",
+        hovertemplate="%{x}<br>Rate: %{y:.2f}%<br>Customers: %{customdata[0]:,}<br>Conversions: %{customdata[1]:,}<extra></extra>",
     ))
-    fig.update_yaxes(title="Conversion rate (%)", rangemode="tozero")
-    fig.update_xaxes(title="Pichhli campaign ka result", showgrid=False)
-    show(style(fig, "Previous outcome ke hisaab se conversion rate (%)", height=430))
-    note("Jo customer pichhli baar <b>success</b> tha, wo is baar bhi sabse zyada haan bolta hai.")
+    fig.update_yaxes(title="Conversion Rate (%)", rangemode="tozero")
+    fig.update_xaxes(title="Previous Campaign Outcome", showgrid=False)
+    show(style(fig, "Conversion Rate (%) by Previous Outcome", height=430))
+    note("Customers with a prior <b>success</b> outcome show substantially higher conversion than other groups.")
 
 # ---------------- 02 Effort ----------------
-section("02", "Kitni mehnat, kitna fayda", "Kitni baar call kiya aur call kitni lambi chali")
+section("02", "Outreach Effort & Engagement", "Impact of campaign call count and call duration on conversion")
 left, right = st.columns(2, gap="large")
 
 with left:
@@ -232,10 +260,10 @@ with left:
             text=[f"{v:.1f}%" for v in camp["conv_rate"]], textposition="top center",
             customdata=camp[["customers"]], hovertemplate="%{x}<br>Rate: %{y:.2f}%<br>Customers: %{customdata[0]:,}<extra></extra>",
         ))
-        fig.update_yaxes(title="Conversion rate (%)", rangemode="tozero")
-        fig.update_xaxes(title="Ek customer ko kitni baar call kiya", showgrid=False)
-        show(style(fig, "Calls ki ginti vs conversion rate (%)"))
-        note("Line neeche jaa rahi hai to matlab <b>zyada call karne se fayda nahi</b>, customer thak jaata hai.")
+        fig.update_yaxes(title="Conversion Rate (%)", rangemode="tozero")
+        fig.update_xaxes(title="Calls per Customer in Campaign", showgrid=False)
+        show(style(fig, "Conversion Rate (%) vs Number of Calls"))
+        note("Conversion trends downward at higher call counts, indicating <b>diminishing returns</b> from repeated outreach.")
 
 with right:
     if "duration_bucket" in filtered.columns:
@@ -247,13 +275,13 @@ with right:
             text=[f"{v:.1f}%" for v in dur["conv_rate"]], textposition="outside", cliponaxis=False,
             customdata=dur[["customers"]], hovertemplate="%{x}<br>Rate: %{y:.2f}%<br>Customers: %{customdata[0]:,}<extra></extra>",
         ))
-        fig.update_yaxes(title="Conversion rate (%)", rangemode="tozero")
-        fig.update_xaxes(title="Call kitni lambi chali", showgrid=False)
-        show(style(fig, "Call duration ke hisaab se conversion rate (%)"))
-        note("Jitni lambi baat, utna zyada <b>interest</b>. Lambi call ek achha signal hai, wajah nahi.")
+        fig.update_yaxes(title="Conversion Rate (%)", rangemode="tozero")
+        fig.update_xaxes(title="Call Duration Bucket", showgrid=False)
+        show(style(fig, "Conversion Rate (%) by Call Duration"))
+        note("Longer calls correlate with higher conversion; duration is <b>observed post-call</b> rather than a pre-call predictor.")
 
 # ---------------- 03 Channel ----------------
-section("03", "Channel ka hisaab", "Kis contact channel se kitne customers mile aur kitne convert hue")
+section("03", "Channel Breakdown", "Customer volume, conversions, and conversion rate by contact medium")
 ch = rate_by(filtered, "contact").sort_values("conv_rate", ascending=False)
 left, right = st.columns([3, 2], gap="large")
 
@@ -263,12 +291,12 @@ with left:
         marker=dict(color=bar_colors(ch["conv_rate"]), line=dict(color=BG, width=1)),
         text=[f"{v:.1f}%" for v in ch["conv_rate"]], textposition="outside", cliponaxis=False,
         customdata=ch[["customers", "conversions"]],
-        hovertemplate="%{x}<br>Rate: %{y:.2f}%<br>Customers: %{customdata[0]:,}<br>Yes: %{customdata[1]:,}<extra></extra>",
+        hovertemplate="%{x}<br>Rate: %{y:.2f}%<br>Customers: %{customdata[0]:,}<br>Conversions: %{customdata[1]:,}<extra></extra>",
     ))
-    fig.update_yaxes(title="Conversion rate (%)", rangemode="tozero")
-    fig.update_xaxes(title="Contact channel", showgrid=False)
-    show(style(fig, "Contact channel ke hisaab se conversion rate (%)", height=360))
-    note("Amber bar sabse achha channel hai. Dhyan rakho: <b>unknown</b> ka matlab channel record nahi hua.")
+    fig.update_yaxes(title="Conversion Rate (%)", rangemode="tozero")
+    fig.update_xaxes(title="Contact Channel", showgrid=False)
+    show(style(fig, "Conversion Rate (%) by Contact Channel", height=360))
+    note("Highlighted bar marks the top-performing channel; <b>unknown</b> represents unrecorded contact channels.")
 
 with right:
     rows = "".join(
@@ -277,20 +305,20 @@ with right:
     )
     st.markdown(
         '<div style="height:12px"></div>'
-        f'<div class="tbl"><table><tr><th>Channel</th><th>Customers</th><th>Yes</th><th>Rate</th></tr>{rows}</table></div>',
+        f'<div class="tbl"><table><tr><th>Channel</th><th>Customers</th><th>Conversions</th><th>Rate</th></tr>{rows}</table></div>',
         unsafe_allow_html=True,
     )
 
 # ---------------- Takeaways (live numbers) ----------------
 points = []
 pr = rate_by(filtered, "poutcome").sort_values("conv_rate", ascending=False).iloc[0]
-points.append(f"<b>{escape(str(pr['poutcome']))}</b> (previous outcome) sabse high-converting segment hai: <b>{pr['conv_rate']:.2f}%</b>.")
+points.append(f"<b>{escape(str(pr['poutcome']))}</b> leads prior outcomes at <b>{pr['conv_rate']:.2f}%</b> conversion.")
 jr = rate_by(filtered, "job").sort_values("conv_rate", ascending=False).iloc[0]
-points.append(f"Job segments mein <b>{escape(str(jr['job']))}</b> aage hai: <b>{jr['conv_rate']:.2f}%</b>.")
+points.append(f"Top occupation in current selection is <b>{escape(str(jr['job']))}</b> at <b>{jr['conv_rate']:.2f}%</b>.")
 if "campaign_bucket" in filtered.columns:
     cb = rate_by(filtered, "campaign_bucket")
     last = cb[cb["campaign_bucket"].astype(str) == "6+ calls"]
     if not last.empty:
-        points.append(f"<b>6+ calls</b> par conversion sirf <b>{last.iloc[0]['conv_rate']:.2f}%</b> reh jaata hai.")
+        points.append(f"Outreach at <b>6+ calls</b> drops to <b>{last.iloc[0]['conv_rate']:.2f}%</b> conversion.")
 items = "".join(f"<li>{p}</li>" for p in points)
-st.markdown(f'<div class="take"><h3>Key takeaways</h3><ul>{items}</ul></div>', unsafe_allow_html=True)
+st.markdown(f'<div class="take"><h3>Key Takeaways</h3><ul>{items}</ul></div>', unsafe_allow_html=True)
